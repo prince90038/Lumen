@@ -1,0 +1,13 @@
+# Core LangGraph & LangChain
+langgraph>=0.4.0
+langchain-core>=0.3.0
+langchain-google-genai>=2.1.0
+
+# UI
+streamlit>=1.40.0
+
+# Environment config
+python-dotenv>=1.0.0
+
+# Phase 2: persistent SQLite memory
+langgraph-checkpoint-sqlite>=2.0.0
