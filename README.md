@@ -10,7 +10,10 @@ Lumen/
 ├── .env.example        # Environment variable template
 ├── .gitignore          # Keeps .env, .venv, and runtime data out of git
 ├── requirements.txt    # Python dependencies
+├── Dockerfile          # Container build for Docker / AWS ECS Express Mode
+├── .dockerignore       # Keeps .env, data/, and dev files out of Docker images
 ├── README.md           # Setup & learning guide
+├── DEPLOYMENT.md       # Step-by-step Docker + AWS (ECR & ECS Express Mode) guide
 ├── src/
 │   ├── __init__.py
 │   ├── config.py       # Loads .env & creates cached ChatGoogleGenerativeAI clients
@@ -87,3 +90,8 @@ Read the files in this order to learn how the pieces fit together:
 - **Session State & Draft Threads** — Tracks `active_thread_id` and `draft_thread_id` so new empty chats are kept in memory until their first message is persisted (`app.py`).
 - **Live & Persisted Tool Visualization** — Uses `st.status(...)` and `st.empty()` placeholders to show running tool calls/outputs live and reconstruct them collapsed when viewing chat history (`app.py`).
 - **Dynamic Sidebar Controls** — Supports model selection/custom override, temperature slider, live system prompt editing, thread management, and the **Inspect LangGraph** expander (`app.py`).
+- **Per-Browser Session Isolation** — Scopes `thread_id`s per browser using a persistent `lumen_user_id` cookie (`st.context.cookies` + `streamlit-cookies-controller`) so different browsers keep separate chat histories (`app.py`, `src/memory.py`).
+
+## Deployment
+
+See **[DEPLOYMENT.md](DEPLOYMENT.md)** for the full Docker Desktop + AWS deployment guide (Amazon ECR, Amazon ECS Express Mode, commands, cost breakdown, and security checklist).
