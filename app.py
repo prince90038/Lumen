@@ -7,7 +7,7 @@ Run with:
 from __future__ import annotations
 
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import streamlit as st
 from langchain_core.messages import (
@@ -17,6 +17,7 @@ from langchain_core.messages import (
     HumanMessage,
     ToolMessage,
 )
+from streamlit_cookies_controller import CookieController
 
 from src.config import (
     AVAILABLE_MODELS,
@@ -26,8 +27,18 @@ from src.config import (
     has_api_key,
 )
 from src.graph import build_graph, get_graph_mermaid
-from src.memory import DB_PATH, delete_thread, get_checkpointer, list_threads
+from src.memory import (
+    DB_PATH,
+    delete_thread,
+    get_checkpointer,
+    list_threads,
+    make_scoped_thread_id,
+    short_thread_label,
+)
 from src.tools import TOOLS
+
+USER_COOKIE_NAME = "lumen_user_id"
+COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60  # 1 year
 
 st.set_page_config(
     page_title="Lumen",
@@ -302,14 +313,61 @@ def run_and_render_turn(
         raise
 
 
-def load_threads(graph, checkpointer) -> dict[str, str]:
-    """Merge persisted SQLite threads with any unsaved draft thread in session."""
-    saved_ids = list_threads(checkpointer)
+def _is_valid_uuid(value: str) -> bool:
+    """Return True if `value` is a canonical UUID string."""
+    try:
+        return str(UUID(value)) == value
+    except (ValueError, TypeError):
+        return False
+
+
+def _is_https_request() -> bool:
+    """Detect whether the user is accessing Lumen over HTTPS (e.g. AWS ALB)."""
+    headers = getattr(st.context, "headers", {})
+    forwarded_proto = headers.get("x-forwarded-proto", "")
+    if forwarded_proto.split(",", 1)[0].strip().lower() == "https":
+        return True
+    url = str(getattr(st.context, "url", ""))
+    return url.startswith("https://")
+
+
+def get_or_create_browser_id() -> str:
+    """Return a persistent UUID scoped to this browser via a cookie.
+
+    Reads instantaneously from `st.context.cookies` on returning visits.
+    When no valid cookie is present yet, generates a UUID once in session state
+    and persists it via `CookieController` (no extra immediate rerun needed).
+    """
+    existing = st.context.cookies.get(USER_COOKIE_NAME)
+    if existing and _is_valid_uuid(existing):
+        st.session_state.browser_user_id = existing
+        return existing
+
+    user_id = st.session_state.get("browser_user_id")
+    if not user_id or not _is_valid_uuid(user_id):
+        user_id = str(uuid4())
+        st.session_state.browser_user_id = user_id
+
+    controller = CookieController(key="lumen_cookie_controller")
+    controller.set(
+        USER_COOKIE_NAME,
+        user_id,
+        path="/",
+        max_age=COOKIE_MAX_AGE_SECONDS,
+        same_site="lax",
+        secure=_is_https_request(),
+    )
+    return user_id
+
+
+def load_threads(graph, checkpointer, owner_id: str) -> dict[str, str]:
+    """Merge this browser's persisted SQLite threads with any draft thread."""
+    saved_ids = list_threads(checkpointer, owner_id=owner_id)
     threads: dict[str, str] = {}
 
     # Keep the current draft thread at the top if it has no checkpoints yet.
     draft_id = st.session_state.get("draft_thread_id")
-    if draft_id and draft_id not in saved_ids:
+    if draft_id and draft_id.startswith(f"{owner_id}:") and draft_id not in saved_ids:
         threads[draft_id] = "New Chat"
 
     for idx, tid in enumerate(saved_ids, start=1):
@@ -317,7 +375,7 @@ def load_threads(graph, checkpointer) -> dict[str, str]:
         threads[tid] = make_thread_title(messages, fallback=f"Saved Chat {idx}")
 
     if not threads:
-        first_id = str(uuid4())
+        first_id = make_scoped_thread_id(owner_id)
         st.session_state.draft_thread_id = first_id
         threads[first_id] = "New Chat"
 
@@ -333,16 +391,17 @@ def init_active_thread(threads: dict[str, str]) -> str:
     return active_id
 
 
-def create_new_thread() -> None:
+def create_new_thread(owner_id: str) -> None:
     """Start a fresh conversation thread (saved to SQLite on first message)."""
-    new_id = str(uuid4())
+    new_id = make_scoped_thread_id(owner_id)
     st.session_state.draft_thread_id = new_id
     st.session_state.active_thread_id = new_id
 
 
 def main() -> None:
+    owner_id = get_or_create_browser_id()
     graph, checkpointer = load_graph_and_checkpointer()
-    threads = load_threads(graph, checkpointer)
+    threads = load_threads(graph, checkpointer, owner_id=owner_id)
     active_id = init_active_thread(threads)
 
     # ── Sidebar Controls ────────────────────────────────────────────────────
@@ -352,11 +411,11 @@ def main() -> None:
         col_new, col_del = st.columns(2)
         with col_new:
             if st.button("➕ New Chat", use_container_width=True):
-                create_new_thread()
+                create_new_thread(owner_id)
                 st.rerun()
         with col_del:
             if st.button("🗑️ Delete", use_container_width=True):
-                delete_thread(checkpointer, active_id)
+                delete_thread(checkpointer, active_id, owner_id=owner_id)
                 if st.session_state.get("draft_thread_id") == active_id:
                     st.session_state.pop("draft_thread_id", None)
                 st.session_state.pop("active_thread_id", None)
@@ -367,7 +426,7 @@ def main() -> None:
             f"Conversations ({len(thread_ids)})",
             options=thread_ids,
             index=thread_ids.index(active_id),
-            format_func=lambda tid: f"{threads[tid]} · {tid[:6]}",
+            format_func=lambda tid: f"{threads[tid]} · {short_thread_label(tid)}",
         )
         if selected_id != active_id:
             st.session_state.active_thread_id = selected_id
@@ -406,9 +465,12 @@ def main() -> None:
         # Learning aid: inspect the live LangGraph state & structure
         with st.expander("🔍 Inspect LangGraph"):
             messages_in_state = get_thread_messages(graph, active_id)
-            st.caption(f"**Thread ID:** `{active_id[:8]}...`")
+            st.caption(f"**Browser ID:** `{owner_id[:8]}...`")
+            st.caption(f"**Thread ID:** `{short_thread_label(active_id, length=8)}...`")
             st.caption(f"**Messages in State:** {len(messages_in_state)}")
-            st.caption(f"**Persisted Threads:** {len(list_threads(checkpointer))}")
+            st.caption(
+                f"**Your Persisted Threads:** {len(list_threads(checkpointer, owner_id=owner_id))}"
+            )
             st.caption(f"**Checkpointer:** `SqliteSaver` (`data/{DB_PATH.name}`)")
             st.caption(
                 "**Tools:** " + ", ".join(f"`{t.name}`" for t in TOOLS)

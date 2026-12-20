@@ -1,0 +1,25 @@
+# Secrets & local environment
+.env
+.env.*
+
+# Virtual environments & Python cache
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local LangGraph SQLite database (mounted at runtime instead)
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Git, IDE & OS files
+.git/
+.gitignore
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

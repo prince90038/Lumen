@@ -5,6 +5,7 @@ langchain-google-genai>=2.1.0
 
 # UI
 streamlit>=1.40.0
+streamlit-cookies-controller>=0.0.4
 
 # Environment config
 python-dotenv>=1.0.0
